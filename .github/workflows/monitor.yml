@@ -23,11 +23,16 @@ jobs:
         shell: bash
         run: |
           set +e
-          SITE_CODE=$(curl -L -sS --max-time 15 -o /tmp/site.html -w '%{http_code}' https://3dvesh.ru/)
-          SITE_RC=$?
-          PRODUCTS_CODE=$(curl -sS --max-time 15 -o /tmp/products.json -w '%{http_code}' https://printlab-order-notifier.printlab3d.workers.dev/products)
-          PRODUCTS_RC=$?
-          PRODUCTS_OK=$(python3 - <<'PY'
+          SITE_OK=false
+          PRODUCTS_OK=false
+          SITE_CODE=""; SITE_RC=0; PRODUCTS_CODE=""; PRODUCTS_RC=0; PRODUCTS_JSON_OK=false
+          for attempt in 1 2 3; do
+            SITE_CODE=$(curl -L -sS --max-time 15 -o /tmp/site.html -w '%{http_code}' https://3dvesh.ru/)
+            SITE_RC=$?
+            if [ "$SITE_RC" -eq 0 ] && [ "$SITE_CODE" = "200" ]; then SITE_OK=true; fi
+            PRODUCTS_CODE=$(curl -sS --max-time 15 -o /tmp/products.json -w '%{http_code}' https://printlab-order-notifier.printlab3d.workers.dev/products)
+            PRODUCTS_RC=$?
+            PRODUCTS_JSON_OK=$(python3 - <<'PY'
           import json
           try:
               d=json.load(open('/tmp/products.json'))
@@ -36,15 +41,20 @@ jobs:
               print('false')
           PY
           )
-          if [ "$SITE_RC" -eq 0 ] && [ "$SITE_CODE" = "200" ] && [ "$PRODUCTS_RC" -eq 0 ] && [ "$PRODUCTS_CODE" = "200" ] && [ "$PRODUCTS_OK" = "true" ]; then
+            if [ "$PRODUCTS_RC" -eq 0 ] && [ "$PRODUCTS_CODE" = "200" ] && [ "$PRODUCTS_JSON_OK" = "true" ]; then PRODUCTS_OK=true; fi
+            echo "Attempt $attempt: site_ok=$SITE_OK products_ok=$PRODUCTS_OK"
+            if [ "$SITE_OK" = "true" ] && [ "$PRODUCTS_OK" = "true" ]; then break; fi
+            if [ "$attempt" -lt 3 ]; then sleep 45; fi
+          done
+          if [ "$SITE_OK" = "true" ] && [ "$PRODUCTS_OK" = "true" ]; then
             echo "healthy=true" >> "$GITHUB_OUTPUT"
             echo "Site and catalog are healthy."
           else
             echo "healthy=false" >> "$GITHUB_OUTPUT"
             {
               echo "details<<EOF"
-              echo "Сайт https://3dvesh.ru/: HTTP=${SITE_CODE:-curl_error} (curl rc $SITE_RC)"
-              echo "Worker /products: HTTP=${PRODUCTS_CODE:-curl_error} (curl rc $PRODUCTS_RC), JSON ok=$PRODUCTS_OK"
+              echo "Сайт https://3dvesh.ru/: HTTP=${SITE_CODE:-curl_error} (curl rc $SITE_RC), попыток: 3"
+              echo "Worker /products: HTTP=${PRODUCTS_CODE:-curl_error} (curl rc $PRODUCTS_RC), JSON ok=$PRODUCTS_JSON_OK, попыток: 3"
               if [ -f /tmp/products.json ]; then head -c 700 /tmp/products.json; echo; fi
               echo "EOF"
             } >> "$GITHUB_OUTPUT"
@@ -91,7 +101,7 @@ jobs:
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$HEALTHY" = "true" ]; then
             TEXT="🧪 Тест мониторинга 3Д Вещь: Telegram-оповещения работают. Сайт и каталог доступны."
           elif [ "$HEALTHY" = "false" ]; then
-            TEXT="$(printf '🚨 3Д Вещь: обнаружен сбой сайта или каталога\\n%s' "$DETAILS")"
+            TEXT="$(printf '🚨 3Д Вещь: обнаружен сбой сайта или каталога\n%s' "$DETAILS")"
           else
             TEXT="✅ 3Д Вещь: сайт и каталог снова работают."
           fi
